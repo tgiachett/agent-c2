@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "comms-v4-daemon"
+version = "0.0.1"
+description = "Local daemon for Agent C2 multi-agent coordination."
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi==0.115.6",
+  "httpx==0.28.1",
+  "pydantic==2.10.4",
+  "uvicorn[standard]==0.32.1",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest==8.3.4",
+]
+
+[project.scripts]
+comms-v4-daemon = "comms_v4_daemon.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["comms_v4_daemon"]

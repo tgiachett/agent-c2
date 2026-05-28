@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Virtual environments and local state
+.agents/
+.codex/
+.venv/
+venv/
+.state/
+comms-v4/state/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Logs and generated handoffs
+*.log
+session-handoffs/
+
+# Per-project operational data
+comms/
+comms-v4/exported/
+tickets/T-*.md
+tickets/GANTT.md
+tickets/agents.json
+tickets/queues/
+
+# Node/browser smoke artifacts
+node_modules/
+playwright-report/
+test-results/
+
+# Archives
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

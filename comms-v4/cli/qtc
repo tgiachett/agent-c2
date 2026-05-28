@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""Command-line client for comms v4."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+import httpx
+
+
+DEFAULT_DAEMON_URL = "http://127.0.0.1:8765"
+
+
+def daemon_url() -> str:
+    return os.environ.get("QTC_DAEMON_URL", DEFAULT_DAEMON_URL).rstrip("/")
+
+
+def get_json(path: str) -> object:
+    url = f"{daemon_url()}{path}"
+    try:
+        response = httpx.get(url, timeout=5.0)
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise SystemExit(f"qtc: request failed for {url}: {error}") from error
+    return response.json()
+
+
+def post_json(path: str, payload: object) -> object:
+    url = f"{daemon_url()}{path}"
+    try:
+        response = httpx.post(url, json=payload, timeout=5.0)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        detail = error.response.text
+        raise SystemExit(f"qtc: request failed for {url}: {error} {detail}") from error
+    except httpx.HTTPError as error:
+        raise SystemExit(f"qtc: request failed for {url}: {error}") from error
+    return response.json()
+
+
+def patch_json(path: str, payload: object) -> object:
+    url = f"{daemon_url()}{path}"
+    try:
+        response = httpx.patch(url, json=payload, timeout=5.0)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        detail = error.response.text
+        raise SystemExit(f"qtc: request failed for {url}: {error} {detail}") from error
+    except httpx.HTTPError as error:
+        raise SystemExit(f"qtc: request failed for {url}: {error}") from error
+    return response.json()
+
+
+def require_agent_id() -> str:
+    agent_id = os.environ.get("QUADTREE_AGENT_ID")
+    if not agent_id:
+        raise SystemExit("qtc: QUADTREE_AGENT_ID is unset")
+    return agent_id
+
+
+def cmd_whoami(_: argparse.Namespace) -> int:
+    print(os.environ.get("QUADTREE_AGENT_ID", ""))
+    return 0
+
+
+def cmd_agents(args: argparse.Namespace) -> int:
+    agents = get_json("/agents")
+    if args.json:
+        print(json.dumps(agents, indent=2, sort_keys=True))
+        return 0
+
+    assert isinstance(agents, list)
+    for agent in agents:
+        print(
+            "{id}\t{status}\t{role}\t{current_task}".format(
+                id=agent["id"],
+                status=agent["status"],
+                role=agent["role"],
+                current_task=agent["current_task"] or "-",
+            )
+        )
+    return 0
+
+
+def cmd_archetypes(args: argparse.Namespace) -> int:
+    archetypes = get_json("/archetypes")
+    if args.json:
+        print(json.dumps(archetypes, indent=2, sort_keys=True))
+        return 0
+
+    assert isinstance(archetypes, list)
+    for archetype in archetypes:
+        aliases = ", ".join(archetype.get("aliases") or [])
+        queues = ", ".join(archetype.get("default_queues") or [])
+        print(
+            "{id}\t{label}\t{queues}\t{aliases}\t{summary}".format(
+                id=archetype["id"],
+                label=archetype["label"],
+                queues=queues or "-",
+                aliases=aliases or "-",
+                summary=archetype["summary"],
+            )
+        )
+    return 0
+
+
+def cmd_inbox(args: argparse.Namespace) -> int:
+    agent_id = require_agent_id()
+    since = args.since
+    while True:
+        query = {"to": agent_id}
+        if since is not None:
+            query["since"] = str(since)
+        messages = get_json(f"/messages?{urlencode(query)}")
+        assert isinstance(messages, list)
+        if args.json:
+            print(json.dumps(messages, indent=2, sort_keys=True))
+        else:
+            for message in messages:
+                print_message(message)
+        if messages:
+            since = max(message["created_at"] for message in messages)
+        if not args.watch:
+            return 0
+        time.sleep(args.interval)
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    agent_id = require_agent_id()
+    body = sys.stdin.read()
+    to_agent = None if args.to in {"-", "broadcast"} else args.to
+    payload = {
+        "from_agent": agent_id,
+        "to_agent": to_agent,
+        "task_id": args.task,
+        "re_message_id": args.re,
+        "subject": args.subject,
+        "body": body,
+        "priority": args.priority,
+        "verbosity": args.verbosity,
+    }
+    message = post_json("/messages", payload)
+    print(message["id"])
+    return 0
+
+
+def cmd_status_set(args: argparse.Namespace) -> int:
+    agent_id = require_agent_id()
+    payload = {
+        "state": args.state,
+        "current_task": args.task,
+        "note": args.note,
+    }
+    agent = post_json(f"/agents/{agent_id}/status", payload)
+    if args.json:
+        print(json.dumps(agent, indent=2, sort_keys=True))
+    else:
+        print(
+            "{id}\t{status}\t{current_task}".format(
+                id=agent["id"],
+                status=agent["status"],
+                current_task=agent["current_task"] or "-",
+            )
+        )
+    return 0
+
+
+def cmd_tasks_ready(args: argparse.Namespace) -> int:
+    tasks = get_json("/tasks/ready")
+    if args.json:
+        print(json.dumps(tasks, indent=2, sort_keys=True))
+    else:
+        for item in tasks:
+            print_task(item)
+    return 0
+
+
+def cmd_tasks_show(args: argparse.Namespace) -> int:
+    task = get_json(f"/tasks/{args.task_id}")
+    if args.json:
+        print(json.dumps(task, indent=2, sort_keys=True))
+    else:
+        print_task(task)
+        deps = task.get("dependencies") or []
+        if deps:
+            print(f"deps\t{', '.join(deps)}")
+    return 0
+
+
+def cmd_map(args: argparse.Namespace) -> int:
+    snapshot = get_json("/map")
+    if args.json:
+        print(json.dumps(snapshot, indent=2, sort_keys=True))
+    else:
+        print("territories")
+        for territory in snapshot["territories"]:
+            print(f"{territory['id']}\t{territory['state']}\t{territory['domain']}")
+        print("agents")
+        for agent in snapshot["agents"]:
+            print(f"{agent['id']}\t{agent['status']}\t{agent['current_task'] or '-'}")
+    return 0
+
+
+def cmd_tickets_list(args: argparse.Namespace) -> int:
+    query = _compact_query(
+        {
+            "queue": args.queue,
+            "status": args.status,
+            "type": args.type,
+            "priority": args.priority,
+            "label": args.label,
+        }
+    )
+    path = "/tickets"
+    if query:
+        path = f"{path}?{urlencode(query)}"
+    tickets = get_json(path)
+    if args.json:
+        print(json.dumps(tickets, indent=2, sort_keys=True))
+        return 0
+    assert isinstance(tickets, list)
+    for ticket in tickets:
+        print_ticket(ticket)
+    return 0
+
+
+def cmd_tickets_show(args: argparse.Namespace) -> int:
+    ticket = get_json(f"/tickets/{args.ticket_id}")
+    if args.json:
+        print(json.dumps(ticket, indent=2, sort_keys=True))
+    else:
+        print_ticket_detail(ticket)
+    return 0
+
+
+def cmd_tickets_create(args: argparse.Namespace) -> int:
+    ticket_id = args.id or _next_ticket_id(args.type)
+    payload = {
+        "id": ticket_id,
+        "type": args.type,
+        "priority": args.priority,
+        "title": args.title,
+        "body_md": Path(args.body).read_text(encoding="utf-8"),
+        "created_by": os.environ.get("QUADTREE_AGENT_ID", "cli"),
+    }
+    for key in ("status", "assignee", "queue"):
+        value = getattr(args, key)
+        if value:
+            payload[key] = value
+    if args.blocked_by:
+        payload["blocked_by"] = args.blocked_by
+    if args.blocks:
+        payload["blocks"] = args.blocks
+    if args.code_surface:
+        payload["code_surface"] = args.code_surface
+    if args.label:
+        payload["labels"] = args.label
+    ticket = post_json("/tickets", payload)
+    if args.json:
+        print(json.dumps(ticket, indent=2, sort_keys=True))
+    else:
+        print_ticket(ticket)
+    return 0
+
+
+def cmd_tickets_transition(args: argparse.Namespace) -> int:
+    payload = {
+        "status": args.status,
+        "agent": os.environ.get("QUADTREE_AGENT_ID", "cli"),
+        "reason": args.reason or "",
+    }
+    if args.commit:
+        current = get_json(f"/tickets/{args.ticket_id}")
+        payload["commits"] = sorted(set(current.get("commits", []) + args.commit))
+    ticket = patch_json(f"/tickets/{args.ticket_id}", payload)
+    if args.json:
+        print(json.dumps(ticket, indent=2, sort_keys=True))
+    else:
+        print_ticket(ticket)
+    return 0
+
+
+def cmd_tickets_import(args: argparse.Namespace) -> int:
+    result = post_json("/tickets/import", {"glob": args.glob})
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(f"imported\t{result['imported']}")
+        for ticket in result["tickets"]:
+            print_ticket(ticket)
+    return 0
+
+
+def cmd_tickets_export(args: argparse.Namespace) -> int:
+    result = post_json("/tickets/export", {"directory": args.directory})
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(f"exported\t{result['exported']}\t{result['directory']}")
+    return 0
+
+
+def cmd_tickets_gantt(args: argparse.Namespace) -> int:
+    query = _compact_query({"queue": args.queue})
+    path = "/tickets/gantt"
+    if query:
+        path = f"{path}?{urlencode(query)}"
+    result = get_json(path)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        for line in result["lines"]:
+            print(line)
+    return 0
+
+
+def print_message(message: dict[str, object]) -> None:
+    to_agent = message["to_agent"] or "broadcast"
+    print(
+        "{created_at}\t{from_agent}->{to_agent}\t{priority}\t{subject}\t{id}".format(
+            created_at=message["created_at"],
+            from_agent=message["from_agent"],
+            to_agent=to_agent,
+            priority=message["priority"],
+            subject=message["subject"],
+            id=message["id"],
+        )
+    )
+
+
+def print_task(task: dict[str, object]) -> None:
+    print(
+        "{id}\t{state}\t{priority}\t{assigned_to}\t{title}".format(
+            id=task["id"],
+            state=task["state"],
+            priority=task["priority"],
+            assigned_to=task["assigned_to"] or "-",
+            title=task["title"],
+        )
+    )
+
+
+def print_ticket(ticket: dict[str, object]) -> None:
+    print(
+        "{id}\t{status}\t{priority}\t{queue}\t{assignee}\t{title}".format(
+            id=ticket["id"],
+            status=ticket["status"],
+            priority=ticket["priority"],
+            queue=ticket["queue"],
+            assignee=ticket["assignee"],
+            title=ticket["title"],
+        )
+    )
+
+
+def print_ticket_detail(ticket: dict[str, object]) -> None:
+    print_ticket(ticket)
+    for key in ("type", "created_by", "closeout_ref", "blocked_reason"):
+        value = ticket.get(key)
+        if value:
+            print(f"{key}\t{value}")
+    for key in ("blocked_by", "blocks", "code_surface", "labels", "commits"):
+        values = ticket.get(key) or []
+        if values:
+            print(f"{key}\t{', '.join(values)}")
+    if ticket.get("acceptance"):
+        print("acceptance")
+        print(ticket["acceptance"])
+    if ticket.get("body_md"):
+        print("body")
+        print(ticket["body_md"])
+
+
+def _compact_query(values: dict[str, str | None]) -> dict[str, str]:
+    return {key: value for key, value in values.items() if value}
+
+
+def _next_ticket_id(ticket_type: str) -> str:
+    prefix = {
+        "audit": "T-AUDIT",
+        "bug": "T-BUG",
+        "cleanup": "T-CLEAN",
+        "diagnostic": "T-DIAG",
+        "feat": "T-FEAT",
+        "hardening": "T-HARDEN",
+        "ops": "T-OPS",
+        "perf": "T-PERF",
+        "spec": "T-SPEC",
+    }[ticket_type]
+    existing = get_json(f"/tickets?{urlencode({'type': ticket_type})}")
+    assert isinstance(existing, list)
+    highest = 0
+    for ticket in existing:
+        match = re.fullmatch(rf"{re.escape(prefix)}-(\d+)", str(ticket["id"]))
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return f"{prefix}-{highest + 1:03d}"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="qtc")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    whoami = subparsers.add_parser("whoami", help="print QUADTREE_AGENT_ID")
+    whoami.set_defaults(func=cmd_whoami)
+
+    agents = subparsers.add_parser("agents", help="list agents")
+    agents.add_argument("--json", action="store_true", help="emit JSON")
+    agents.set_defaults(func=cmd_agents)
+
+    archetypes = subparsers.add_parser("archetypes", help="list advisory role archetypes")
+    archetypes.add_argument("--json", action="store_true", help="emit JSON")
+    archetypes.set_defaults(func=cmd_archetypes)
+
+    inbox = subparsers.add_parser("inbox", help="list messages addressed to this agent")
+    inbox.add_argument("--since", type=int, help="only show messages after epoch-ms timestamp")
+    inbox.add_argument("--watch", action="store_true", help="poll repeatedly")
+    inbox.add_argument("--interval", type=float, default=2.0, help="watch poll interval seconds")
+    inbox.add_argument("--json", action="store_true", help="emit JSON")
+    inbox.set_defaults(func=cmd_inbox)
+
+    send = subparsers.add_parser("send", help="send a message; body is read from stdin")
+    send.add_argument("to", help="recipient agent id, '-' or 'broadcast' for broadcast")
+    send.add_argument("subject", help="message subject")
+    send.add_argument("--task", help="task id")
+    send.add_argument("--priority", default="normal", choices=["low", "normal", "high"])
+    send.add_argument("--re", help="message id being replied to")
+    send.add_argument("--verbosity", default="terse", choices=["terse", "normal", "verbose"])
+    send.set_defaults(func=cmd_send)
+
+    status = subparsers.add_parser("status", help="agent status commands")
+    status_sub = status.add_subparsers(dest="status_command", required=True)
+    status_set = status_sub.add_parser("set", help="set my status")
+    status_set.add_argument("state", choices=["active", "idle", "blocked", "pending", "done", "unused"])
+    status_set.add_argument("--task", help="current task id")
+    status_set.add_argument("--note", help="status-event note")
+    status_set.add_argument("--json", action="store_true", help="emit JSON")
+    status_set.set_defaults(func=cmd_status_set)
+
+    tasks = subparsers.add_parser("tasks", help="task commands")
+    tasks_sub = tasks.add_subparsers(dest="tasks_command", required=True)
+    tasks_ready = tasks_sub.add_parser("ready", help="list ready tasks")
+    tasks_ready.add_argument("--json", action="store_true", help="emit JSON")
+    tasks_ready.set_defaults(func=cmd_tasks_ready)
+    tasks_show = tasks_sub.add_parser("show", help="show task details")
+    tasks_show.add_argument("task_id")
+    tasks_show.add_argument("--json", action="store_true", help="emit JSON")
+    tasks_show.set_defaults(func=cmd_tasks_show)
+
+    map_cmd = subparsers.add_parser("map", help="print world snapshot")
+    map_cmd.add_argument("--json", action="store_true", help="emit JSON")
+    map_cmd.set_defaults(func=cmd_map)
+
+    tickets = subparsers.add_parser("tickets", help="ticket commands")
+    tickets_sub = tickets.add_subparsers(dest="tickets_command", required=True)
+
+    ticket_types = ["audit", "bug", "cleanup", "diagnostic", "feat", "hardening", "ops", "perf", "spec"]
+    ticket_statuses = ["open", "claimed", "in-progress", "review", "blocked", "done", "refuted", "wontfix"]
+    ticket_priorities = ["P0", "P1", "P2", "P3"]
+
+    tickets_list = tickets_sub.add_parser("list", help="list tickets")
+    tickets_list.add_argument("--queue")
+    tickets_list.add_argument("--status", choices=ticket_statuses)
+    tickets_list.add_argument("--type", choices=ticket_types)
+    tickets_list.add_argument("--priority", choices=ticket_priorities)
+    tickets_list.add_argument("--label")
+    tickets_list.add_argument("--json", action="store_true", help="emit JSON")
+    tickets_list.set_defaults(func=cmd_tickets_list)
+
+    tickets_show = tickets_sub.add_parser("show", help="show ticket detail")
+    tickets_show.add_argument("ticket_id")
+    tickets_show.add_argument("--json", action="store_true", help="emit JSON")
+    tickets_show.set_defaults(func=cmd_tickets_show)
+
+    tickets_create = tickets_sub.add_parser("create", help="create a ticket")
+    tickets_create.add_argument("--id")
+    tickets_create.add_argument("--type", required=True, choices=ticket_types)
+    tickets_create.add_argument("--priority", default="P2", choices=ticket_priorities)
+    tickets_create.add_argument("--status", choices=ticket_statuses)
+    tickets_create.add_argument("--assignee")
+    tickets_create.add_argument("--queue")
+    tickets_create.add_argument("--title", required=True)
+    tickets_create.add_argument("--body", required=True, help="path to markdown body")
+    tickets_create.add_argument("--blocked-by", action="append", default=[])
+    tickets_create.add_argument("--blocks", action="append", default=[])
+    tickets_create.add_argument("--code-surface", action="append", default=[])
+    tickets_create.add_argument("--label", action="append", default=[])
+    tickets_create.add_argument("--json", action="store_true", help="emit JSON")
+    tickets_create.set_defaults(func=cmd_tickets_create)
+
+    tickets_transition = tickets_sub.add_parser("transition", help="transition ticket status")
+    tickets_transition.add_argument("ticket_id")
+    tickets_transition.add_argument("status", choices=ticket_statuses)
+    tickets_transition.add_argument("--reason")
+    tickets_transition.add_argument("--commit", action="append", default=[])
+    tickets_transition.add_argument("--json", action="store_true", help="emit JSON")
+    tickets_transition.set_defaults(func=cmd_tickets_transition)
+
+    tickets_import = tickets_sub.add_parser("import", help="import ticket markdown")
+    tickets_import.add_argument("glob")
+    tickets_import.add_argument("--json", action="store_true", help="emit JSON")
+    tickets_import.set_defaults(func=cmd_tickets_import)
+
+    tickets_export = tickets_sub.add_parser("export", help="export tickets to markdown")
+    tickets_export.add_argument("directory")
+    tickets_export.add_argument("--json", action="store_true", help="emit JSON")
+    tickets_export.set_defaults(func=cmd_tickets_export)
+
+    tickets_gantt = tickets_sub.add_parser("gantt", help="render ticket dependency table")
+    tickets_gantt.add_argument("--queue")
+    tickets_gantt.add_argument("--json", action="store_true", help="emit JSON")
+    tickets_gantt.set_defaults(func=cmd_tickets_gantt)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

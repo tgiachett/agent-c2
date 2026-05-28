@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Comms v4</title>
+    <link rel="stylesheet" href="/static/style.css?v=20260511-taskdocs">
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M5 22 16 4l11 18-11 6Z"></path>
+          <path d="M16 4v24M5 22h22"></path>
+        </svg>
+        <div>
+          <h1>Comms v4</h1>
+          <p id="last-updated">Connecting...</p>
+        </div>
+      </div>
+      <button id="refresh-button" type="button" title="Refresh">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20 6v6h-6"></path>
+          <path d="M20 12a8 8 0 1 1-2.3-5.7L20 8"></path>
+        </svg>
+      </button>
+    </header>
+
+    <main class="layout">
+      <section class="panel agents-panel" aria-labelledby="agents-title">
+        <div class="panel-title">
+          <h2 id="agents-title">Agents</h2>
+          <span id="agent-count" class="count">0</span>
+        </div>
+        <div id="agents" class="agent-grid"></div>
+      </section>
+
+      <section class="panel tasks-panel" aria-labelledby="tasks-title">
+        <div class="panel-title">
+          <h2 id="tasks-title">Tasks</h2>
+          <span id="task-count" class="count">0</span>
+        </div>
+        <div id="tasks" class="task-list"></div>
+      </section>
+
+      <aside class="panel detail-panel" aria-labelledby="detail-title">
+        <div class="panel-title">
+          <h2 id="detail-title">Task Detail</h2>
+        </div>
+        <div id="task-detail" class="detail-empty">Select a task.</div>
+      </aside>
+
+      <section class="panel messages-panel" aria-labelledby="messages-title">
+        <div class="panel-title">
+          <h2 id="messages-title">Recent Messages</h2>
+          <span id="message-count" class="count">0</span>
+        </div>
+        <div id="messages" class="message-list"></div>
+      </section>
+
+      <section class="panel map-panel" aria-labelledby="workspace-title">
+        <div class="panel-title">
+          <h2 id="workspace-title">Workspace</h2>
+          <div class="panel-actions" aria-label="Workspace controls">
+            <div class="segmented" role="tablist" aria-label="Workspace view">
+              <button class="segment active" type="button" data-view-mode="map">Italy</button>
+              <button class="segment" type="button" data-view-mode="network">Nodes</button>
+            </div>
+            <div class="segmented" role="group" aria-label="Detail level">
+              <button class="segment active" type="button" data-map-resolution="concern">Concern</button>
+              <button class="segment" type="button" data-map-resolution="area">Area</button>
+              <button class="segment" type="button" data-map-resolution="task">Task</button>
+            </div>
+          </div>
+          <span id="territory-count" class="count">0</span>
+        </div>
+        <div id="map-workspace" class="workspace-view active">
+          <div class="map-layout">
+            <svg id="italy-map" viewBox="240 60 620 690" role="img" aria-label="Comms territory map"></svg>
+            <div id="territory-detail" class="detail-empty">Select a territory.</div>
+          </div>
+        </div>
+        <div id="network-workspace" class="workspace-view">
+          <div class="network-layout">
+            <svg id="network-graph" viewBox="0 0 1060 620" role="img" aria-label="Comms team node graph"></svg>
+            <div id="network-detail" class="detail-empty">Select a node.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel gantt-panel" aria-labelledby="gantt-title">
+        <div class="panel-title">
+          <h2 id="gantt-title">Concern Graph</h2>
+          <span id="critical-count" class="count">0</span>
+        </div>
+        <div id="gantt" class="gantt"></div>
+      </section>
+    </main>
+
+    <script src="/static/italy.js?v=20260511-taskdocs"></script>
+    <script src="/static/app.js?v=20260511-taskdocs"></script>
+  </body>
+</html>
